@@ -1,0 +1,9 @@
+__pycache__/
+*.pyc
+.env
+venv/
+.vscode/
+logs/
+generated_notes.md
+master_notes.md
+@AutomationLog.txt

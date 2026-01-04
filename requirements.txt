@@ -1,0 +1,9 @@
+fastapi
+uvicorn
+websockets
+uiautomation
+openai
+google-generativeai
+colorama
+
+google-genai
