@@ -87,7 +87,7 @@ class CaptionCapturer:
                             # No significant overlap found, assume all new
                              new_part = full_text
 
-                        if new_part.strip():
+                        if new_part:
                             print(f"📝 [NEW SEGMENT] (+{len(new_part)} chars): '{new_part[:50]}...'", flush=True)
                             self.callback(new_part)
                         
