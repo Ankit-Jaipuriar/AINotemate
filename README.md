@@ -9,7 +9,6 @@ Unlike standard transcription tools, this project bypasses browser sandbox limit
 
 ## 🎥 Demo
 
-*[Insert your Loom/YouTube video link here. Suggested caption: "Watch AINoteMate autonomously correcting ASR glitches and preventing hallucinations in real-time."]*
 
 ## 🚀 Key Innovations
 
