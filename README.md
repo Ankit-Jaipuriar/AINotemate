@@ -7,7 +7,7 @@ Unlike standard transcription tools, this project bypasses browser sandbox limit
 ![Status](https://img.shields.io/badge/Status-Active_Prototype-brightgreen)
 ![Tech](https://img.shields.io/badge/Stack-FastAPI_Unknown--React_19--Ollama-blue)
 
-## 🎥 Demo
+## 🎥 Demo..
 
 
 ## 🚀 Key Innovations
