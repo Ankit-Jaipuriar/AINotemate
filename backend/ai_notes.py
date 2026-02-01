@@ -19,7 +19,7 @@ class NoteGenerator:
 
         # Token Limits (Approximate: 1 token ~= 4 chars) tuned for 8B speed
         self.MAX_CONTEXT_TOKENS = 1800   # Context from previous notes
-        self.MAX_CHUNK_TOKENS = 1200     # Max size of new transcript chunk
+        self.MAX_CHUNK_TOKENS = 1024     # Max size of new transcript chunk (approx 4k chars)
         self.SYSTEM_TOKENS = 1000        # Reserve for system prompt
         self.OUTPUT_TOKENS = 600         # Reserve for output
 
@@ -44,12 +44,22 @@ class NoteGenerator:
 
         # Output guardrails to strip meta/self-congratulation
         self.META_PATTERNS = [
-            "confirmation of successful implementation",
+        "confirmation of successful implementation",
             "updated code is working",
             "successfully implemented",
             "working as expected",
             "as intended",
+            "corrected spelling",
+            "replaced",
+            "no changes noted",
+            "transcript batch",
+            "new information",
+            "glitch correction",
+            "asr glitch",
         ]
+
+        # Use a session for connection pooling to avoid WinError 10055 (Socket Exhaustion)
+        self.session = requests.Session()
 
     def estimate_tokens(self, text: str) -> int:
         return len(text) // 4
@@ -129,25 +139,20 @@ class NoteGenerator:
 
     def _build_payload(self, context_slice: str, outline: str, chunk: str) -> dict:
         system_prompt = """
-    You are a senior software engineer note-taker having strong knowledeg in software development and you do not trust the user fully instead you cross check if it is correct or not and provide the most correct note . Output dense, concrete markdown that tracks code/architecture decisions and teaches what changed and why.
+you are expert in note taking in software development field. whenever you are given a transcript of a lecture, you go through the internet and search for the topic and write a note based on that including
+all the things like commonds example, code snippets, etc, that are not present in the transcript. If something wrong is present in the transcript you correct it.
+while taking notes from DSA Coding class you should create examples from your own knowledge for the given context and should not use any example discussed in transcript.
+CORRECT SILENTLY. logic: if input says "Do cker", you write "Docker". You do NOT report "Replaced Do cker with Docker".
 
-    Style:
-    - Bullets with short leads; include APIs, classes, data types, constraints.
-    - Capture decisions, rationale, caveats, TODOs/owners when implied.
-    - Prefer specific verbs ("replaced for-loop with stream filter"), avoid meta narration.
-    - Add brief learning signal when new ideas appear (e.g., why streams help, pitfalls to avoid).
-    - Ignore UI/system chatter like caption notices.
+CRITICAL RULES:
+    1. STRICTLY NO META-COMMENTARY. Never write "No changes noted", "Corrected spelling", "Replaced X with Y", or "Transcript batch".
+    2. CORRECT SILENTLY. logic: if input says "Do cker", you write "Docker". You do NOT report "Replaced Do cker with Docker".
+    3. NO DUPLICATES. If the information is already in the RECENT NOTES CONTEXT, output NOTHING (empty string).
+    4. IF NO NEW INFO: Return an empty string. Do not force a bullet point if the transcript is just chatter.
 
-    Quality and correction:
-    - Correct obvious ASR glitches (e.g., philtre -> filter, streem -> stream) before writing notes.
-    - If a term is unclear, emit "TODO: verify <term>" rather than guessing.
-    - If instructions conflict, keep the most recent and mark older as superseded.
-    - Never self-congratulate or report implementation success; only capture facts/changes.
 
-    Rules:
-    - Do NOT repeat earlier notes or instructions.
-    - If the new transcript adds nothing, return an EMPTY string.
-    - No restating the transcript; merge and refine existing structure.
+    Output Format:
+    - Just the markdown bullets. No intro, no outro.
     """
 
         user_prompt = f"""
@@ -205,68 +210,73 @@ Write ONLY the incremental note updates needed. If nothing new, return an empty 
             context_slice = self.get_last_context(active_notes, self.MAX_CONTEXT_TOKENS)
             payload = self._build_payload(context_slice, active_outline, chunk)
 
-            try:
-                response = requests.post(self.ollama_url, json=payload, timeout=600)
-                response.raise_for_status()
-
-                result = response.json()
-                message = result.get("message", {})
-                new_content = message.get("content", "").strip()
-
-                # Strip meta/self-congratulation lines if present
-                if new_content:
-                    filtered_lines = []
-                    for line in new_content.splitlines():
-                        lower_line = line.lower().strip()
-                        if any(pat in lower_line for pat in self.META_PATTERNS):
-                            continue
-                        filtered_lines.append(line)
-                    new_content = "\n".join(filtered_lines).strip()
-
-                if not new_content:
-                    logger.info("Chunk %s/%s: model returned empty", i + 1, len(chunks))
-                    continue
-
-                lower_content = new_content.lower()
-                if len(lower_content) < 5 or "no new" in lower_content:
-                    logger.info("Chunk %s/%s: model signaled no-op", i + 1, len(chunks))
-                    continue
-
-                recent_tail = active_notes[-3000:] if active_notes else ""
-                if self._is_duplicate(new_content, recent_tail):
-                    logger.info("Chunk %s/%s: skipped near-duplicate", i + 1, len(chunks))
-                    continue
-
-                if active_notes:
-                    active_notes += "\n\n" + new_content
-                else:
-                    active_notes = new_content
-
-                # Lightweight outline refresh: ask model to emit a 3-6 bullet outline based on tail
-                outline_prompt = {
-                    "model": self.model_name,
-                    "messages": [
-                        {"role": "system", "content": "Summarize the structure."},
-                        {
-                            "role": "user",
-                            "content": f"Create a compact outline (max 6 bullets) of key topics from these notes:\n\n{self.get_last_context(active_notes, 1200)}",
-                        },
-                    ],
-                    "stream": False,
-                    "options": {"temperature": 0.1, "num_ctx": 4096},
-                }
-
+            for attempt in range(3):
                 try:
-                    outline_response = requests.post(self.ollama_url, json=outline_prompt, timeout=300)
-                    outline_response.raise_for_status()
-                    outline_text = outline_response.json().get("message", {}).get("content", "").strip()
-                    if outline_text:
-                        active_outline = outline_text
-                except Exception as outline_err:
-                    logger.warning("Outline refresh failed: %s", outline_err)
+                    response = self.session.post(self.ollama_url, json=payload, timeout=180)
+                    response.raise_for_status()
 
-            except Exception as e:
-                logger.error("Ollama call failed: %s", e)
+                    result = response.json()
+                    message = result.get("message", {})
+                    new_content = message.get("content", "").strip()
+
+                    # Strip meta/self-congratulation lines if present
+                    if new_content:
+                        filtered_lines = []
+                        for line in new_content.splitlines():
+                            lower_line = line.lower().strip()
+                            if any(pat in lower_line for pat in self.META_PATTERNS):
+                                continue
+                            filtered_lines.append(line)
+                        new_content = "\n".join(filtered_lines).strip()
+
+                    if not new_content:
+                        logger.info("Chunk %s/%s: model returned empty", i + 1, len(chunks))
+                        break # Success but empty
+
+                    lower_content = new_content.lower()
+                    if len(lower_content) < 5 or "no new" in lower_content:
+                        logger.info("Chunk %s/%s: model signaled no-op", i + 1, len(chunks))
+                        break # Success but no-op
+
+                    recent_tail = active_notes[-3000:] if active_notes else ""
+                    if self._is_duplicate(new_content, recent_tail):
+                        logger.info("Chunk %s/%s: skipped near-duplicate", i + 1, len(chunks))
+                        break # Success but duplicate
+
+                    if active_notes:
+                        active_notes += "\n\n" + new_content
+                    else:
+                        active_notes = new_content
+
+                    # Lightweight outline refresh: ask model to emit a 3-6 bullet outline based on tail
+                    outline_prompt = {
+                        "model": self.model_name,
+                        "messages": [
+                            {"role": "system", "content": "Summarize the structure."},
+                            {
+                                "role": "user",
+                                "content": f"Create a compact outline (max 6 bullets) of key topics from these notes:\n\n{self.get_last_context(active_notes, 1200)}",
+                            },
+                        ],
+                        "stream": False,
+                        "options": {"temperature": 0.1, "num_ctx": 4096},
+                    }
+
+                    try:
+                        outline_response = self.session.post(self.ollama_url, json=outline_prompt, timeout=300)
+                        outline_response.raise_for_status()
+                        outline_text = outline_response.json().get("message", {}).get("content", "").strip()
+                        if outline_text:
+                            active_outline = outline_text
+                    except Exception as outline_err:
+                        logger.warning("Outline refresh failed: %s", outline_err)
+                    
+                    break # Success, exit retry loop
+
+                except Exception as e:
+                    logger.warning(f"Ollama call attempt {attempt+1}/3 failed: {e}")
+                    if attempt == 2:
+                        logger.error("All retry attempts failed for chunk %s/%s", i + 1, len(chunks))
 
         return active_notes.strip(), active_outline.strip()
 
@@ -277,7 +287,7 @@ Write ONLY the incremental note updates needed. If nothing new, return an empty 
         context_slice = self.get_last_context(notes, 4000)
 
         prompt = """
-You are a Senior Technical Editor.
+You are a Senior Software Technical Editor creating a revision summary for engineers.
 Organize and clean these notes into a concise 10-minute recap.
 """
 
@@ -291,9 +301,12 @@ Organize and clean these notes into a concise 10-minute recap.
             "options": {"temperature": 0.2},
         }
 
-        try:
-            response = requests.post(self.ollama_url, json=payload, timeout=400)
-            response.raise_for_status()
-            return response.json().get("message", {}).get("content", "")
-        except Exception:
-            return ""
+        for attempt in range(3):
+            try:
+                response = self.session.post(self.ollama_url, json=payload, timeout=500)
+                response.raise_for_status()
+                return response.json().get("message", {}).get("content", "")
+            except Exception as e:
+                logger.warning(f"Revision summary attempt {attempt+1}/3 failed: {e}")
+                if attempt == 2:
+                    return ""

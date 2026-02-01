@@ -95,6 +95,9 @@ class CaptionCapturer:
 
                 except Exception as e:
                     print(f"Error in caption loop: {e}")
+                    # If an error occurs (e.g. window closed or COM error), reset the window handle
+                    # to force a fresh search in the next iteration.
+                    self.window = None
                     time.sleep(1)
 
                 time.sleep(0.1)  # Poll interval

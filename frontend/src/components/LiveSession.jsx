@@ -4,8 +4,8 @@ import ReactMarkdown from 'react-markdown';
 const LIVE_WS_URL = "ws://127.0.0.1:8000/ws";
 const STATUS_URL = "http://127.0.0.1:8000/status";
 const PROFILES = [
-    { id: "local-strong", label: "Local · llama3.1:70b (preferred)", note: "Highest quality, slower" },
-    { id: "local-fast", label: "Local · llama3.1:8b (fallback)", note: "Faster, lower quality" },
+    { id: "local-strong", label: "Local · llama3.1:70b", note: "Highest quality, slower" },
+    { id: "local-fast", label: "Local · llama3.1:8b", note: "Faster, lower quality" },
 ];
 
 export default function LiveSession() {

@@ -132,14 +132,8 @@ def _compute_speech_rate(chars_with_ts: list[dict], window_seconds: float = 15.0
 
 
 def _choose_interval(cps: float) -> float:
-    """Adaptive flush interval based on speech rate."""
-    if cps >= 18:
-        return 2.5
-    if cps >= 10:
-        return 4.0
-    if cps >= 4:
-        return 6.0
-    return 8.0
+    """Fixed flush interval of 2 minutes as requested."""
+    return 120.0
 
 
 def _drain_segments(buffer: list[dict]) -> str:
@@ -190,9 +184,29 @@ async def ai_processor():
         cps = _compute_speech_rate(recent_segments)
         adaptive_interval_seconds = _choose_interval(cps)
 
-        if segment_buffer and now - last_flush_monotonic >= adaptive_interval_seconds:
-            batch_text = _drain_segments(segment_buffer)
-            segment_buffer.clear()
+        # Force flush if buffer is getting too large to prevent death spiral
+        current_buffer_len = sum(len(s.get("text", "")) for s in segment_buffer)
+        MAX_BATCH_CHARS = 4000
+        force_flush = current_buffer_len >= MAX_BATCH_CHARS
+
+        if segment_buffer and (force_flush or now - last_flush_monotonic >= adaptive_interval_seconds):
+            # Take only up to MAX_BATCH_CHARS
+            batch_segments = []
+            acc_len = 0
+            take_count = 0
+            
+            for seg in segment_buffer:
+                batch_segments.append(seg)
+                acc_len += len(seg.get("text", ""))
+                take_count += 1
+                if acc_len >= MAX_BATCH_CHARS:
+                    print(f"[AI] Batch limit reached ({acc_len} chars). Flushing partial buffer.")
+                    break
+            
+            # Remove taken items from global buffer
+            del segment_buffer[:take_count]
+
+            batch_text = _drain_segments(batch_segments)
 
             if batch_text:
                 await broadcast_status("processing")
